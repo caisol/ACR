@@ -1,0 +1,566 @@
+// packages/db/prisma/schema.prisma
+// Autonomous Sales Machine — Full Data Model
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// AUTH / RBAC
+// ─────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  ANALYST
+  VIEWER
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         UserRole  @default(VIEWER)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions     Session[]
+  actionLogs   AgentActionLog[]
+  tasks        Task[]    @relation("AssignedTo")
+  createdTasks Task[]    @relation("CreatedBy")
+  reportJobs   ReportJob[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+}
+
+// ─────────────────────────────────────────────
+// ADMIN POLICY (Dork + Source Control)
+// ─────────────────────────────────────────────
+
+enum PolicyStatus {
+  ACTIVE
+  PAUSED
+  DISABLED
+}
+
+model AdminPolicy {
+  id              String       @id @default(cuid())
+  name            String
+  description     String?
+  vertical        String       // e.g. "restaurants", "law_firms"
+  source          String       // e.g. "google_maps", "linkedin", "facebook", "tdlr"
+  dorkTemplate    String       @db.Text  // search dork / query template
+  maxLeadsPerRun  Int          @default(50)
+  maxCostPerRun   Decimal      @db.Decimal(10,2) @default(10.00)
+  dailySpendCap   Decimal      @db.Decimal(10,2) @default(100.00)
+  stopLossAmount  Decimal      @db.Decimal(10,2) @default(500.00)
+  minScoreToEmail Int          @default(60)
+  status          PolicyStatus @default(ACTIVE)
+  priority        Int          @default(5) // 1-10
+  cronSchedule    String?      // cron expression
+  metadata        Json?        // extra config
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  runs            Run[]
+  workerJobs      WorkerJob[]
+  spendControls   SpendControl[]
+  leads           Lead[]
+}
+
+// ─────────────────────────────────────────────
+// LEAD
+// ─────────────────────────────────────────────
+
+enum LeadStatus {
+  CANDIDATE
+  VERIFIED
+  ENRICHED
+  SCORED
+  OUTREACH_QUEUED
+  OUTREACH_SENT
+  REPLIED
+  CONVERTED
+  DISQUALIFIED
+  SUPPRESSED
+}
+
+model Lead {
+  id              String     @id @default(cuid())
+  externalId      String?    // dedup key from source
+  source          String     // google_maps | linkedin | facebook | tdlr | gov
+  vertical        String
+  companyName     String
+  contactName     String?
+  email           String?
+  phone           String?
+  website         String?
+  address         String?
+  city            String?
+  state           String?
+  country         String     @default("US")
+  linkedinUrl     String?
+  facebookUrl     String?
+  mapUrl          String?
+  status          LeadStatus @default(CANDIDATE)
+
+  // Scores (0–100)
+  scoreSellability    Int?
+  scoreUrgency        Int?
+  scorePain           Int?
+  scoreContactability Int?
+  scoreTimeToCash     Int?
+  scoreTotal          Int?    // weighted composite
+
+  // Evidence
+  evidence        Json?      // array of {type, url, snippet, capturedAt}
+  rawData         Json?      // full scraped payload
+
+  // Dedup
+  isDuplicate     Boolean    @default(false)
+  duplicateOfId   String?
+
+  // Run linkage
+  runId           String?
+  policyId        String?
+
+  retryCount      Int        @default(0)
+  lastError       String?
+  isActive        Boolean    @default(true)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  run             Run?       @relation(fields: [runId], references: [id])
+  policy          AdminPolicy? @relation(fields: [policyId], references: [id])
+
+  tasks           Task[]
+  emailEvents     EmailEvent[]
+  actionLogs      AgentActionLog[]
+  workerJobs      WorkerJob[]
+
+  @@unique([source, externalId])
+  @@index([status])
+  @@index([vertical])
+  @@index([scoreTotal])
+  @@index([createdAt])
+}
+
+// ─────────────────────────────────────────────
+// RUN (a scheduled or manual discovery campaign)
+// ─────────────────────────────────────────────
+
+enum RunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model Run {
+  id              String    @id @default(cuid())
+  policyId        String
+  agentId         String?
+  status          RunStatus @default(PENDING)
+  triggeredBy     String    // "cron" | "manual" | "system"
+  startedAt       DateTime?
+  completedAt     DateTime?
+  leadsDiscovered Int       @default(0)
+  leadsVerified   Int       @default(0)
+  leadsScored     Int       @default(0)
+  emailsSent      Int       @default(0)
+  retryCount      Int       @default(0)
+  totalCost       Decimal   @db.Decimal(10,2) @default(0)
+  totalRevenue    Decimal   @db.Decimal(10,2) @default(0)
+  errorSummary    String?
+  metadata        Json?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  policy     AdminPolicy      @relation(fields: [policyId], references: [id])
+  agent      AgentProfile?    @relation(fields: [agentId], references: [id])
+  leads      Lead[]
+  tasks      Task[]
+  workerJobs WorkerJob[]
+  actionLogs AgentActionLog[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ─────────────────────────────────────────────
+// TASK
+// ─────────────────────────────────────────────
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TaskType {
+  VERIFY_LEAD
+  ENRICH_LEAD
+  SEND_EMAIL
+  FOLLOW_UP
+  REVIEW_LEAD
+  MANUAL_OUTREACH
+  ESCALATE
+}
+
+model Task {
+  id           String     @id @default(cuid())
+  leadId       String?
+  runId        String?
+  assignedToId String?
+  createdById  String?
+  type         TaskType
+  status       TaskStatus @default(OPEN)
+  priority     Int        @default(5)
+  dueAt        DateTime?
+  completedAt  DateTime?
+  notes        String?    @db.Text
+  metadata     Json?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  lead        Lead?       @relation(fields: [leadId], references: [id])
+  run         Run?        @relation(fields: [runId], references: [id])
+  assignedTo  User?       @relation("AssignedTo", fields: [assignedToId], references: [id])
+  createdBy   User?       @relation("CreatedBy", fields: [createdById], references: [id])
+
+  @@index([status])
+  @@index([leadId])
+  @@index([assignedToId])
+}
+
+// ─────────────────────────────────────────────
+// AGENT
+// ─────────────────────────────────────────────
+
+enum AgentLifecycle {
+  CANDIDATE
+  ACTIVE
+  UPGRADE_RECOMMENDED
+  DISABLE_RECOMMENDED
+  DISABLED
+}
+
+model AgentProfile {
+  id              String         @id @default(cuid())
+  name            String
+  description     String?
+  lifecycle       AgentLifecycle @default(CANDIDATE)
+  version         String         @default("1.0.0")
+  skills          Json           // array of skill identifiers
+  sourceAccess    Json           // array of source identifiers
+  promptConfig    Json?          // prompts, templates
+  verticals       String[]
+  spendCap        Decimal        @db.Decimal(10,2) @default(500.00)
+  stopLoss        Decimal        @db.Decimal(10,2) @default(200.00)
+  totalRevenue    Decimal        @db.Decimal(10,2) @default(0)
+  totalCost       Decimal        @db.Decimal(10,2) @default(0)
+  roi             Decimal        @db.Decimal(8,4) @default(0)
+  upgradeReason   String?
+  disableReason   String?
+  lastRecommendAt DateTime?
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  runs            Run[]
+  performanceLogs AgentPerformanceDaily[]
+  actionLogs      AgentActionLog[]
+  workerJobs      WorkerJob[]
+
+  @@index([lifecycle])
+}
+
+model AgentPerformanceDaily {
+  id              String   @id @default(cuid())
+  agentId         String
+  date            DateTime @db.Date
+  leadsDiscovered Int      @default(0)
+  leadsVerified   Int      @default(0)
+  emailsSent      Int      @default(0)
+  emailsOpened    Int      @default(0)
+  emailsReplied   Int      @default(0)
+  conversions     Int      @default(0)
+  revenue         Decimal  @db.Decimal(10,2) @default(0)
+  cost            Decimal  @db.Decimal(10,2) @default(0)
+  roi             Decimal  @db.Decimal(8,4) @default(0)
+  retries         Int      @default(0)
+  failures        Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  agent AgentProfile @relation(fields: [agentId], references: [id])
+
+  @@unique([agentId, date])
+  @@index([date])
+}
+
+// ─────────────────────────────────────────────
+// ACTION LOG (Append-only audit trail)
+// ─────────────────────────────────────────────
+
+enum ActionStatus {
+  SUCCESS
+  FAILURE
+  RETRY
+  SKIPPED
+}
+
+model AgentActionLog {
+  id          String       @id @default(cuid())
+  agentId     String?
+  userId      String?
+  leadId      String?
+  runId       String?
+  workerId    String?
+  workerJobId String?
+  action      String       // e.g. "discover", "verify", "score", "email_send"
+  status      ActionStatus
+  retryCount  Int          @default(0)
+  actionUrl   String?      // VPS job link
+  input       Json?
+  output      Json?
+  errorMsg    String?      @db.Text
+  durationMs  Int?
+  createdAt   DateTime     @default(now())
+
+  agent   AgentProfile? @relation(fields: [agentId], references: [id])
+  user    User?         @relation(fields: [userId], references: [id])
+  lead    Lead?         @relation(fields: [leadId], references: [id])
+  run     Run?          @relation(fields: [runId], references: [id])
+
+  @@index([leadId])
+  @@index([runId])
+  @@index([agentId])
+  @@index([createdAt])
+  @@index([action, status])
+}
+
+// ─────────────────────────────────────────────
+// WORKER JOB
+// ─────────────────────────────────────────────
+
+enum WorkerJobStatus {
+  QUEUED
+  DISPATCHED
+  RUNNING
+  COMPLETED
+  FAILED
+  RETRYING
+  DEAD
+}
+
+model WorkerJob {
+  id           String          @id @default(cuid())
+  bullJobId    String?         @unique  // BullMQ job ID
+  queue        String          // queue name
+  workerId     String?
+  agentId      String?
+  runId        String?
+  policyId     String?
+  leadId       String?
+  jobType      String          // "discover" | "scrape" | "verify" | "score" | "email"
+  status       WorkerJobStatus @default(QUEUED)
+  payload      Json
+  result       Json?
+  retryCount   Int             @default(0)
+  maxRetries   Int             @default(3)
+  actionUrl    String?         // VPS job URL for traceability
+  errorMsg     String?         @db.Text
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  agent    AgentProfile? @relation(fields: [agentId], references: [id])
+  run      Run?          @relation(fields: [runId], references: [id])
+  policy   AdminPolicy?  @relation(fields: [policyId], references: [id])
+  lead     Lead?         @relation(fields: [leadId], references: [id])
+
+  @@index([status])
+  @@index([queue])
+  @@index([workerId])
+  @@index([createdAt])
+}
+
+// ─────────────────────────────────────────────
+// EMAIL ENGINE
+// ─────────────────────────────────────────────
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  OPENED
+  CLICKED
+  REPLIED
+  BOUNCED
+  FAILED
+  SUPPRESSED
+}
+
+model EmailEvent {
+  id           String      @id @default(cuid())
+  leadId       String
+  runId        String?
+  templateId   String?
+  fromEmail    String
+  toEmail      String
+  subject      String
+  bodyHtml     String?     @db.Text
+  bodyText     String?     @db.Text
+  providerMsgId String?    // Postmark/SendGrid message ID
+  status       EmailStatus @default(QUEUED)
+  openedAt     DateTime?
+  clickedAt    DateTime?
+  repliedAt    DateTime?
+  deliveredAt  DateTime?
+  failedAt     DateTime?
+  failReason   String?
+  metadata     Json?       // provider webhook payload
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  lead Lead @relation(fields: [leadId], references: [id])
+
+  @@index([leadId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model EmailTemplate {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  vertical    String?
+  subject     String
+  bodyHtml    String   @db.Text
+  bodyText    String?  @db.Text
+  minScore    Int      @default(0)
+  isActive    Boolean  @default(true)
+  isQuarantine Boolean @default(false)  // self-healing: bad templates get quarantined
+  openRate    Decimal  @db.Decimal(5,4) @default(0)
+  clickRate   Decimal  @db.Decimal(5,4) @default(0)
+  replyRate   Decimal  @db.Decimal(5,4) @default(0)
+  sendCount   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────────
+// SPEND CONTROL
+// ─────────────────────────────────────────────
+
+enum SpendControlType {
+  DAILY_CAP
+  WEEKLY_CAP
+  MONTHLY_CAP
+  STOP_LOSS
+  PER_RUN_CAP
+  PER_LEAD_CAP
+}
+
+model SpendControl {
+  id         String           @id @default(cuid())
+  policyId   String?
+  agentId    String?
+  type       SpendControlType
+  limitAmount Decimal         @db.Decimal(10,2)
+  spentAmount Decimal         @db.Decimal(10,2) @default(0)
+  isTripped   Boolean         @default(false)
+  trippedAt   DateTime?
+  resetAt     DateTime?
+  period      String?         // "daily" | "weekly" | "monthly"
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  policy AdminPolicy? @relation(fields: [policyId], references: [id])
+
+  @@index([policyId])
+  @@index([isTripped])
+}
+
+// ─────────────────────────────────────────────
+// REPORT JOB
+// ─────────────────────────────────────────────
+
+enum ReportType {
+  SAME_DAY
+  HOURLY
+  CUSTOM_RANGE
+  WEEKLY
+  MONTHLY
+}
+
+enum ReportStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model ReportJob {
+  id          String       @id @default(cuid())
+  requestedBy String?
+  type        ReportType
+  status      ReportStatus @default(PENDING)
+  startDate   DateTime
+  endDate     DateTime
+  timezone    String       @default("America/Chicago")
+  agentId     String?
+  verticals   String[]
+  sources     String[]
+  result      Json?        // full report payload
+  generatedAt DateTime?
+  errorMsg    String?
+  createdAt   DateTime     @default(now())
+
+  requestedByUser User? @relation(fields: [requestedBy], references: [id])
+
+  @@index([type])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ─────────────────────────────────────────────
+// SOURCE HEALTH (self-healing: suppress broken sources)
+// ─────────────────────────────────────────────
+
+model SourceHealth {
+  id               String   @id @default(cuid())
+  source           String   @unique
+  isSuppressed     Boolean  @default(false)
+  suppressedAt     DateTime?
+  suppressReason   String?
+  successCount     Int      @default(0)
+  failureCount     Int      @default(0)
+  lastSuccessAt    DateTime?
+  lastFailureAt    DateTime?
+  avgLeadsPerRun   Decimal  @db.Decimal(8,2) @default(0)
+  costPerLead      Decimal  @db.Decimal(8,4) @default(0)
+  revenuePerLead   Decimal  @db.Decimal(8,4) @default(0)
+  priority         Int      @default(5)
+  updatedAt        DateTime @updatedAt
+}

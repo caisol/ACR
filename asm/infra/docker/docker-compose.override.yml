@@ -1,0 +1,38 @@
+version: "3.9"
+# Override file for LOCAL DEVELOPMENT
+# Usage: docker-compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.override.yml up -d
+# Or just: make docker-dev
+
+services:
+  postgres:
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_PASSWORD: devpassword
+
+  redis:
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass devpassword
+
+  # Adminer — database UI at http://localhost:8080
+  adminer:
+    image: adminer:latest
+    container_name: asm-adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+
+  # Redis Commander — Redis UI at http://localhost:8081
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: asm-redis-commander
+    restart: unless-stopped
+    environment:
+      REDIS_HOSTS: "local:redis:6379:0:devpassword"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis

@@ -1,0 +1,151 @@
+// apps/web/src/lib/auth/rbac.ts
+import { NextApiRequest, NextApiResponse } from "next";
+import { PrismaClient, UserRole } from "@prisma/client";
+import jwt from "jsonwebtoken";
+
+const prisma = new PrismaClient();
+
+export interface AuthenticatedRequest extends NextApiRequest {
+  user?: {
+    id: string;
+    email: string;
+    role: UserRole;
+    name: string;
+  };
+}
+
+// ─── Role Hierarchy ──────────────────────────────────────────────────────────
+
+const ROLE_HIERARCHY: Record<UserRole, number> = {
+  ADMIN: 4,
+  OPERATOR: 3,
+  ANALYST: 2,
+  VIEWER: 1,
+};
+
+export function hasRole(userRole: UserRole, requiredRole: UserRole): boolean {
+  return ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY[requiredRole];
+}
+
+// ─── Permissions Matrix ──────────────────────────────────────────────────────
+
+export const PERMISSIONS = {
+  // Policies
+  "policy:read":   ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "policy:write":  ["ADMIN"],
+  "policy:delete": ["ADMIN"],
+
+  // Leads
+  "lead:read":     ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "lead:write":    ["ADMIN", "OPERATOR"],
+  "lead:delete":   ["ADMIN"],
+  "lead:suppress": ["ADMIN", "OPERATOR"],
+
+  // Runs
+  "run:read":      ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "run:trigger":   ["ADMIN", "OPERATOR"],
+  "run:cancel":    ["ADMIN", "OPERATOR"],
+
+  // Agents
+  "agent:read":    ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "agent:write":   ["ADMIN"],
+  "agent:disable": ["ADMIN"],
+  "agent:upgrade": ["ADMIN"],
+
+  // Reports
+  "report:read":   ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "report:create": ["ADMIN", "OPERATOR", "ANALYST"],
+
+  // Email
+  "email:read":    ["ADMIN", "OPERATOR", "ANALYST", "VIEWER"],
+  "email:send":    ["ADMIN", "OPERATOR"],
+  "email:suppress":["ADMIN", "OPERATOR"],
+
+  // Spend / Finance
+  "spend:read":    ["ADMIN", "OPERATOR", "ANALYST"],
+  "spend:write":   ["ADMIN"],
+
+  // Users
+  "user:read":     ["ADMIN", "OPERATOR"],
+  "user:write":    ["ADMIN"],
+} as const;
+
+export type Permission = keyof typeof PERMISSIONS;
+
+export function can(role: UserRole, permission: Permission): boolean {
+  const allowed = PERMISSIONS[permission] as readonly string[];
+  return allowed.includes(role);
+}
+
+// ─── Auth Middleware ─────────────────────────────────────────────────────────
+
+export function withAuth(
+  handler: (req: AuthenticatedRequest, res: NextApiResponse) => Promise<void>,
+  options?: { requireRole?: UserRole; permission?: Permission }
+) {
+  return async (req: AuthenticatedRequest, res: NextApiResponse) => {
+    try {
+      const token = extractToken(req);
+      if (!token) {
+        return res.status(401).json({ error: "Unauthorized: No token provided" });
+      }
+
+      const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
+        userId: string; email: string; role: UserRole;
+      };
+
+      const user = await prisma.user.findUnique({
+        where: { id: decoded.userId },
+        select: { id: true, email: true, name: true, role: true, isActive: true },
+      });
+
+      if (!user || !user.isActive) {
+        return res.status(401).json({ error: "Unauthorized: Invalid or inactive user" });
+      }
+
+      // Role check
+      if (options?.requireRole && !hasRole(user.role, options.requireRole)) {
+        return res.status(403).json({
+          error: `Forbidden: Requires role ${options.requireRole} or higher`,
+        });
+      }
+
+      // Permission check
+      if (options?.permission && !can(user.role, options.permission)) {
+        return res.status(403).json({
+          error: `Forbidden: Missing permission '${options.permission}'`,
+        });
+      }
+
+      req.user = { id: user.id, email: user.email, role: user.role, name: user.name };
+      return handler(req, res);
+    } catch (err) {
+      if (err instanceof jwt.TokenExpiredError) {
+        return res.status(401).json({ error: "Unauthorized: Token expired" });
+      }
+      if (err instanceof jwt.JsonWebTokenError) {
+        return res.status(401).json({ error: "Unauthorized: Invalid token" });
+      }
+      console.error("[RBAC Error]", err);
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  };
+}
+
+function extractToken(req: NextApiRequest): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader?.startsWith("Bearer ")) {
+    return authHeader.slice(7);
+  }
+  return (req.cookies?.["asm_token"]) ?? null;
+}
+
+// ─── Token Helpers ───────────────────────────────────────────────────────────
+
+export function signToken(payload: { userId: string; email: string; role: UserRole }): string {
+  return jwt.sign(payload, process.env.JWT_SECRET!, { expiresIn: "8h" });
+}
+
+export function signRefreshToken(userId: string): string {
+  return jwt.sign({ userId, type: "refresh" }, process.env.JWT_REFRESH_SECRET!, { expiresIn: "30d" });
+}
