@@ -127,7 +127,7 @@ export default function LoginPage() {
               />
             </div>
 
-            <button onClick={() => window.location.href='/dashboard'}
+            <button
               type="submit"
               disabled={loading}
               style={{

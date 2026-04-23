@@ -173,6 +173,18 @@ export interface SendGridWebhookEvent {
   url?: string;
 }
 
+// Email status ordering — higher index = more advanced state
+const EMAIL_STATUS_ORDER: Record<string, number> = {
+  QUEUED: 0,
+  SENT: 1,
+  DELIVERED: 2,
+  OPENED: 3,
+  CLICKED: 4,
+  REPLIED: 5,
+  BOUNCED: 6,
+  FAILED: 6,
+};
+
 export async function handleSendGridWebhook(events: SendGridWebhookEvent[]) {
   for (const event of events) {
     const emailEventId = event.email_event_id;
@@ -181,28 +193,48 @@ export async function handleSendGridWebhook(events: SendGridWebhookEvent[]) {
     if (!emailEventId || !leadId) continue;
 
     const now = new Date();
+    let newStatus = "";
     let statusUpdate: Record<string, unknown> = {};
     let actionName = "";
 
     switch (event.event) {
       case "delivered":
-        statusUpdate = { status: "DELIVERED", deliveredAt: now };
+        newStatus = "DELIVERED";
+        statusUpdate = { deliveredAt: now };
         actionName = "email_delivered";
         break;
       case "open":
-        statusUpdate = { status: "OPENED", openedAt: now };
+        newStatus = "OPENED";
+        statusUpdate = { openedAt: now };
         actionName = "email_opened";
         break;
       case "click":
-        statusUpdate = { status: "CLICKED", clickedAt: now };
+        newStatus = "CLICKED";
+        statusUpdate = { clickedAt: now };
         actionName = "email_clicked";
         break;
       case "bounce":
-        statusUpdate = { status: "BOUNCED", failedAt: now, failReason: "bounce" };
+        newStatus = "BOUNCED";
+        statusUpdate = { failedAt: now, failReason: "bounce" };
         actionName = "email_bounced";
         break;
       default:
         continue;
+    }
+
+    // Prevent status from going backwards (e.g. DELIVERED arriving after CLICKED)
+    const existing = await prisma.emailEvent.findUnique({
+      where: { id: emailEventId },
+      select: { status: true },
+    });
+
+    if (existing && EMAIL_STATUS_ORDER[newStatus] !== undefined && EMAIL_STATUS_ORDER[existing.status] !== undefined) {
+      if (EMAIL_STATUS_ORDER[newStatus] > EMAIL_STATUS_ORDER[existing.status]) {
+        statusUpdate.status = newStatus;
+      }
+      // else: keep current status, but still record timestamps
+    } else {
+      statusUpdate.status = newStatus;
     }
 
     await prisma.emailEvent.update({

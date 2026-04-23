@@ -6,12 +6,18 @@ import { dispatchVerificationJob, dispatchScoringJob } from "@asm/queue";
 
 const prisma = new PrismaClient();
 
+const ALLOWED_SORT_FIELDS = ["createdAt", "scoreTotal", "companyName", "status", "source", "vertical", "city"];
+const ALLOWED_ORDER = ["asc", "desc"];
+
 async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
   if (req.method === "GET") {
     const {
       status, vertical, source, runId, agentId,
       minScore, page = "1", limit = "25", sortBy = "createdAt", order = "desc"
     } = req.query;
+
+    const safeSortBy = ALLOWED_SORT_FIELDS.includes(sortBy as string) ? (sortBy as string) : "createdAt";
+    const safeOrder = ALLOWED_ORDER.includes(order as string) ? (order as string) : "desc";
 
     const where: Record<string, unknown> = { isDuplicate: false };
     if (status) where.status = status;
@@ -23,7 +29,7 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
     const [leads, total] = await Promise.all([
       prisma.lead.findMany({
         where,
-        orderBy: { [sortBy as string]: order },
+        orderBy: { [safeSortBy]: safeOrder },
         skip: (parseInt(page as string) - 1) * parseInt(limit as string),
         take: parseInt(limit as string),
         include: {

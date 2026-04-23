@@ -205,7 +205,7 @@ export async function dispatchReportJob(payload: ReportJobPayload) {
 export async function getQueueStats() {
   const allQueues = [
     discoveryQueue, scrapeQueue, verificationQueue,
-    leadScoringQueue, emailQueue, taskRoutingQueue, reportQueue
+    leadScoringQueue, emailQueue, taskRoutingQueue, reportQueue, selfHealingQueue
   ];
 
   const stats = await Promise.all(
@@ -222,8 +222,20 @@ export async function getQueueStats() {
   return stats;
 }
 
+const queueMap: Record<QueueName, Queue> = {
+  [QUEUE_NAMES.DISCOVERY_JOBS]: discoveryQueue,
+  [QUEUE_NAMES.WORKER_SCRAPE_JOBS]: scrapeQueue,
+  [QUEUE_NAMES.VERIFICATION_JOBS]: verificationQueue,
+  [QUEUE_NAMES.LEAD_SCORING_JOBS]: leadScoringQueue,
+  [QUEUE_NAMES.EMAIL_JOBS]: emailQueue,
+  [QUEUE_NAMES.TASK_ROUTING_JOBS]: taskRoutingQueue,
+  [QUEUE_NAMES.REPORT_JOBS]: reportQueue,
+  [QUEUE_NAMES.SELF_HEALING]: selfHealingQueue,
+};
+
 export async function retryFailedJobs(queueName: QueueName) {
-  const queue = createQueue(queueName);
+  const queue = queueMap[queueName];
+  if (!queue) throw new Error(`Unknown queue: ${queueName}`);
   const failedJobs = await queue.getFailed();
   const results = await Promise.allSettled(
     failedJobs.map((job: Job) => job.retry())

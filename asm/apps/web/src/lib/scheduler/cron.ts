@@ -13,6 +13,7 @@
 
 import cron from "node-cron";
 import { PrismaClient } from "@prisma/client";
+import { toZonedTime, fromZonedTime } from "date-fns-tz";
 import {
   dispatchDiscoveryJob,
   dispatchReportJob,
@@ -22,7 +23,7 @@ import {
 
 const prisma = new PrismaClient();
 
-export function startScheduler() {
+export async function startScheduler() {
   console.log("[Scheduler] Starting...");
 
   // ── Self-healing every 5 min ──────────────────────────────────────────────
@@ -86,30 +87,55 @@ export function startScheduler() {
   });
 
   // ── Policy-based discovery runs ──────────────────────────────────────────
-  cron.schedule("* * * * *", async () => {
-    const now = new Date();
-    const minute = now.getMinutes();
-    const hour = now.getHours();
+  // Load active policies and register each as its own cron job
+  // Re-check every 10 minutes for new/changed policies
+  await registerPolicyCrons();
+  cron.schedule("*/10 * * * *", async () => {
+    await registerPolicyCrons();
+  });
 
-    // Load active policies with cron schedules
-    const policies = await prisma.adminPolicy.findMany({
-      where: { status: "ACTIVE", cronSchedule: { not: null } },
-    });
+  console.log("[Scheduler] All crons registered.");
+}
 
-    for (const policy of policies) {
-      if (!policy.cronSchedule) continue;
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
+function getStartOfDay(timezone: string): Date {
+  const now = new Date();
+  const zonedNow = toZonedTime(now, timezone);
+  const startOfDay = new Date(zonedNow);
+  startOfDay.setHours(0, 0, 0, 0);
+  return fromZonedTime(startOfDay, timezone);
+}
+
+// Track registered policy cron tasks so we can clean up stale ones
+const registeredPolicyCrons = new Map<string, cron.ScheduledTask>();
+
+async function registerPolicyCrons() {
+  const policies = await prisma.adminPolicy.findMany({
+    where: { status: "ACTIVE", cronSchedule: { not: null } },
+  });
+
+  const activePolicyIds = new Set(policies.map(p => p.id));
+
+  // Remove crons for policies that are no longer active
+  for (const [policyId, task] of registeredPolicyCrons) {
+    if (!activePolicyIds.has(policyId)) {
+      task.stop();
+      registeredPolicyCrons.delete(policyId);
+    }
+  }
+
+  for (const policy of policies) {
+    if (!policy.cronSchedule || !cron.validate(policy.cronSchedule)) continue;
+    if (registeredPolicyCrons.has(policy.id)) continue; // already registered
+
+    const task = cron.schedule(policy.cronSchedule, async () => {
       try {
-        const shouldRun = cron.validate(policy.cronSchedule) &&
-          isTimeMatch(policy.cronSchedule, hour, minute);
-
-        if (!shouldRun) continue;
-
         // Check if a run is already active for this policy
         const activeRun = await prisma.run.findFirst({
           where: { policyId: policy.id, status: { in: ["PENDING", "RUNNING"] } },
         });
-        if (activeRun) continue;
+        if (activeRun) return;
 
         // Check spend controls
         const tripped = await prisma.spendControl.findFirst({
@@ -117,7 +143,7 @@ export function startScheduler() {
         });
         if (tripped) {
           console.warn(`[Scheduler] Policy ${policy.id} spend control tripped, skipping`);
-          continue;
+          return;
         }
 
         const run = await prisma.run.create({
@@ -143,29 +169,8 @@ export function startScheduler() {
       } catch (err) {
         console.error(`[Scheduler] Error triggering policy ${policy.id}:`, err);
       }
-    }
-  });
+    });
 
-  console.log("[Scheduler] All crons registered.");
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function getStartOfDay(timezone: string): Date {
-  const now = new Date();
-  const tzOffset = new Date().toLocaleString("en-US", { timeZone: timezone });
-  const localMidnight = new Date(tzOffset);
-  localMidnight.setHours(0, 0, 0, 0);
-  return localMidnight;
-}
-
-function isTimeMatch(cronExpr: string, hour: number, minute: number): boolean {
-  // Simplified check: compare hour and minute fields of cron expression
-  const parts = cronExpr.split(" ");
-  if (parts.length < 2) return false;
-  const cronMin = parts[0];
-  const cronHour = parts[1];
-  const minuteMatch = cronMin === "*" || parseInt(cronMin) === minute;
-  const hourMatch = cronHour === "*" || parseInt(cronHour) === hour;
-  return minuteMatch && hourMatch;
+    registeredPolicyCrons.set(policy.id, task);
+  }
 }

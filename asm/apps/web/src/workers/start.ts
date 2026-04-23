@@ -17,7 +17,9 @@ console.log("║  ASM Worker Process Starting...      ║");
 console.log("╚══════════════════════════════════════╝");
 
 // Start cron scheduler (policy runs, reports, self-healing)
-startScheduler();
+startScheduler().catch((err) => {
+  console.error("[Workers] Failed to start scheduler:", err);
+});
 
 // Graceful shutdown
 process.on("SIGTERM", async () => {

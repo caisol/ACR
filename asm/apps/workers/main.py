@@ -16,43 +16,45 @@ load_dotenv()
 WORKER_ID = os.environ.get("WORKER_ID", f"worker-{uuid.uuid4().hex[:6]}")
 API_BASE = os.environ.get("API_BASE_URL", "http://localhost:3000")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "dev-secret-123")
-REDIS_URL = os.environ.get("REDIS_URL", "redis://172.17.0.3:6379")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 
 logging.basicConfig(level=logging.INFO)
 
 
 # ---------- LEAD MODEL ----------
+def nexus_score(lead):
+    score = 0
+
+    name = (lead.company_name or "").lower()
+
+    # 🚫 kill junk
+    if "google" in name:
+        return 0
+    if "search" in name:
+        return 0
+    if "maps" in name:
+        return 0
+
+    # ✅ real business signals
+    if "restaurant" in name:
+        score += 3
+    if "grill" in name:
+        score += 2
+    if "cafe" in name:
+        score += 2
+    if "bar" in name:
+        score += 2
+    if "kitchen" in name:
+        score += 2
+
+    # base
+    if len(name) > 5:
+        score += 2
+
+    return score
+
+
 class LeadCandidate:
-    def nexus_score(lead):
-        score = 0
-
-        name = (lead.company_name or "").lower()
-
-        # 🚫 kill junk
-        if "google" in name:
-            return 0
-        if "search" in name:
-            return 0
-        if "maps" in name:
-            return 0
-
-        # ✅ real business signals
-        if "restaurant" in name:
-            score += 3
-        if "grill" in name:
-            score += 2
-        if "cafe" in name:
-            score += 2
-        if "bar" in name:
-            score += 2
-        if "kitchen" in name:
-            score += 2
-
-        # base
-        if len(name) > 5:
-            score += 2
-
-        return score
     def __init__(self, name, url, query):
         self.source = "google_search"
         self.vertical = "restaurants"

@@ -6,11 +6,14 @@ const prisma = new PrismaClient();
 const WORKER_SECRET = process.env.WORKER_SECRET || "dev-secret-123";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
   try {
-    // 🔐 AUTH (safe but not blocking dev)
     const incomingSecret = req.headers["x-worker-secret"];
 
-    if (WORKER_SECRET !== "dev-secret-123" && incomingSecret !== WORKER_SECRET) {
+    if (!incomingSecret || incomingSecret !== WORKER_SECRET) {
       return res.status(401).json({ error: "Unauthorized worker" });
     }
 

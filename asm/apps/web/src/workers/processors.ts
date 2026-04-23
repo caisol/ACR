@@ -62,7 +62,8 @@ export const verificationWorker = new Worker(
       }
     }
 
-    const allVerified = Object.values(verified).some(Boolean);
+    const checkedFields = Object.values(verified);
+    const allVerified = checkedFields.length > 0 && checkedFields.every(Boolean);
 
     await prisma.lead.update({
       where: { id: leadId },
@@ -109,17 +110,7 @@ export const scoringWorker = new Worker(
 
     const result = await scoreLead(leadId, agentId);
 
-    await prisma.agentActionLog.create({
-      data: {
-        leadId,
-        runId,
-        agentId,
-        action: "lead_scored",
-        status: "SUCCESS",
-        retryCount: job.attemptsMade,
-        output: result,
-      },
-    });
+    // Note: scoreLead() already creates a "lead_scored" action log entry
 
     if (runId) {
       await prisma.run.update({

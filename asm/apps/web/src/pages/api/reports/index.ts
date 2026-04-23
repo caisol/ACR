@@ -44,6 +44,11 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
       sources,
     } = req.body;
 
+    const VALID_REPORT_TYPES = ["same_day", "hourly", "custom_range", "weekly", "monthly"];
+    if (!VALID_REPORT_TYPES.includes(type)) {
+      return res.status(400).json({ error: `Invalid report type. Must be one of: ${VALID_REPORT_TYPES.join(", ")}` });
+    }
+
     // Resolve date range
     let resolvedStart: string;
     let resolvedEnd: string;
@@ -71,7 +76,7 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
     const reportJob = await prisma.reportJob.create({
       data: {
         requestedBy: req.user!.id,
-        type: type.toUpperCase() as never,
+        type: type.toUpperCase(),
         status: "PENDING",
         startDate: new Date(resolvedStart),
         endDate: new Date(resolvedEnd),

@@ -2,19 +2,9 @@
 import { NextApiResponse } from "next";
 import { PrismaClient } from "@prisma/client";
 import { withAuth, AuthenticatedRequest } from "@/lib/auth/rbac";
-import { Queue } from "bullmq";
+import { dispatchDiscoveryJob } from "@asm/queue";
 
 const prisma = new PrismaClient();
-
-// 🔥 FORCE CORRECT REDIS CONNECTION
-const redisConnection = {
-  host: process.env.REDIS_HOST || "172.17.0.3",
-  port: Number(process.env.REDIS_PORT || 6379),
-};
-
-const discoveryQueue = new Queue("discovery_jobs", {
-  connection: redisConnection,
-});
 
 async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
 
@@ -37,7 +27,7 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
       prisma.run.count({ where }),
     ]);
 
-    return res.status(200).json({ data: runs, pagination: { page, limit, total } });
+    return res.status(200).json({ data: runs, pagination: { page: parseInt(page as string), limit: parseInt(limit as string), total } });
   }
 
   // POST /api/runs
@@ -71,19 +61,19 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
         },
       });
 
-      console.log("🔥 RUN CREATED:", run.id);
+      console.log("[Runs] Run created:", run.id);
 
-      // 🔥 ENQUEUE JOB DIRECTLY (BYPASS BROKEN DISPATCH)
-      await discoveryQueue.add("discovery", {
+      await dispatchDiscoveryJob({
         runId: run.id,
         policyId: policy.id,
+        agentId: agentId ?? "default",
         source: policy.source,
         vertical: policy.vertical,
         dorkTemplate: policy.dorkTemplate,
         maxLeads: policy.maxLeadsPerRun,
       });
 
-      console.log("🚀 JOB ENQUEUED TO REDIS");
+      console.log("[Runs] Discovery job enqueued");
 
       // UPDATE RUN STATUS
       await prisma.run.update({
@@ -108,7 +98,7 @@ async function handler(req: AuthenticatedRequest, res: NextApiResponse) {
       return res.status(201).json(run);
 
     } catch (err) {
-      console.error("❌ RUN ERROR:", err);
+      console.error("[Runs] Run error:", err);
       return res.status(500).json({ error: "Run execution failed" });
     }
   }
