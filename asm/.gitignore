@@ -51,6 +51,7 @@ Thumbs.db
 postgres_data/
 redis_data/
 
+
 # Certificates
 *.pem
 *.key
